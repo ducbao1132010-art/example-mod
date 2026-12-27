@@ -6,51 +6,83 @@
 
 using namespace geode::prelude;
 
-// Hàm dùng chung để tạo key lưu trữ và lấy kỷ lục thập phân
+// Key lưu trữ theo từng level
 std::string getLevelSaveKey(GJGameLevel* level) {
     if (!level) return "";
-    if (level->m_levelID > 0) {
-        return fmt::format("best-percent-id-{}", level->m_levelID.value());
+    if (level->m_levelID.value() > 0) {
+        return fmt::format("dec-best-id-{}", level->m_levelID.value());
     }
-    return fmt::format("best-percent-local-{}-{}", level->m_levelName, level->m_levelRev);
+    return fmt::format("dec-best-local-{}-{}", level->m_levelName, level->m_levelRev);
 }
 
-float getSavedDecimalBest(GJGameLevel* level) {
-    if (!level) return 0.0f;
-    int intBest = level->m_normalPercent.value();
+// Lấy kỷ lục thập phân (tính theo đơn vị 0.1% dưới dạng số nguyên để không bao giờ sai số)
+int getBestTenths(GJGameLevel* level) {
+    if (!level) return 0;
+    int vanillaTenths = level->m_normalPercent.value() * 10;
     std::string key = getLevelSaveKey(level);
-    if (key.empty()) return static_cast<float>(intBest);
+    if (key.empty()) return vanillaTenths;
 
-    float savedDec = Mod::get()->getSavedValue<float>(key, static_cast<float>(intBest));
-    return std::max(savedDec, static_cast<float>(intBest));
+    int savedTenths = Mod::get()->getSavedValue<int>(key, 0);
+    return std::max(vanillaTenths, savedTenths);
 }
 
-// 1. Xử lý trong lúc chơi & bảng thông báo New Best
-class $modify(DecimalNewBestPlayLayer, PlayLayer) {
+// Cập nhật duy nhất con số nằm bên trong thanh bar ngoài menu
+void applyDecimalToMenuLabel(CCLayer* layer, GJGameLevel* level) {
+    if (!layer || !level) return;
+    int bestTenths = getBestTenths(level);
+    if (bestTenths <= 0) return;
+
+    std::string formatted = (bestTenths >= 1000)
+        ? "100%"
+        : fmt::format("{:.1f}%", bestTenths / 10.0f);
+
+    // Khóa chữ phía trên thanh bar luôn là "Normal Mode"
+    if (auto* titleLabel = typeinfo_cast<CCLabelBMFont*>(layer->getChildByIDRecursive("normal-mode-label"))) {
+        titleLabel->setString("Normal Mode");
+    }
+
+    // Đổi con số bên trong thanh bar thành số thập phân
+    if (auto* progressLabel = typeinfo_cast<CCLabelBMFont*>(layer->getChildByIDRecursive("normal-progress-label"))) {
+        progressLabel->setString(formatted.c_str());
+    }
+}
+
+// 1. Xử lý trong màn chơi: Tăng đúng 0.1% là hiện New Best
+class $modify(DecimalPlayLayer, PlayLayer) {
     struct Fields {
-        float m_latestDecimalBest = 0.0f;
+        int m_newBestTenths = 0;
     };
 
     void destroyPlayer(PlayerObject* player, GameObject* object) {
-        int oldIntBest = m_level ? m_level->m_normalPercent.value() : 0;
+        // Lấy phần trăm thực tế NGAY LÚC CHẾT (trước khi hàm gốc xử lý)
+        float rawPercent = this->getCurrentPercent();
+        if (rawPercent < 0.0f) rawPercent = 0.0f;
+        if (rawPercent > 100.0f) rawPercent = 100.0f;
+
+        // Cắt về 1 chữ số thập phân (cộng 0.0005f để tránh lỗi 12.9 -> 12.8999)
+        int currentTenths = static_cast<int>(std::floor(rawPercent * 10.0f + 0.0005f));
+
+        int oldVanillaInt = m_level ? m_level->m_normalPercent.value() : 0;
+        int oldBestTenths = getBestTenths(m_level);
+
+        // Chạy logic chết mặc định của game
         PlayLayer::destroyPlayer(player, object);
 
+        // Bỏ qua nếu đang chơi Practice hoặc StartPos (TestMode)
         if (!m_level || m_isPracticeMode || m_isTestMode) return;
 
-        float rawPercent = this->getCurrentPercent();
-        float currentDec = std::floor(rawPercent * 10.0f) / 10.0f;
-        float savedDecBest = getSavedDecimalBest(m_level);
-
-        if (currentDec > savedDecBest + 0.05f) {
+        // Chỉ cần hơn kỷ lục cũ đúng 1 đơn vị phần mười (= 0.1%) là tính New Best!
+        if (currentTenths > oldBestTenths) {
             std::string key = getLevelSaveKey(m_level);
             if (!key.empty()) {
-                Mod::get()->setSavedValue<float>(key, currentDec);
+                Mod::get()->setSavedValue<int>(key, currentTenths);
             }
-            m_fields->m_latestDecimalBest = currentDec;
+            m_fields->m_newBestTenths = currentTenths;
 
-            int newIntBest = static_cast<int>(currentDec);
-            // Nếu phần nguyên không đổi, tự kích hoạt bảng New Best
-            if (newIntBest == oldIntBest && currentDec < 100.0f) {
+            int newVanillaInt = m_level->m_normalPercent.value();
+            // Nếu phần nguyên không tăng (ví dụ 12.8% -> 12.9%), game gốc không tự hiện New Best
+            // Ta chủ động gọi bảng New Best của game
+            if (newVanillaInt == oldVanillaInt && currentTenths < 1000) {
                 this->showNewBest(true, 0, 0, false, false, false);
             }
         }
@@ -59,29 +91,23 @@ class $modify(DecimalNewBestPlayLayer, PlayLayer) {
     void showNewBest(bool newReward, int orbs, int diamonds, bool demonKey, bool noRetry, bool noTitle) {
         PlayLayer::showNewBest(newReward, orbs, diamonds, demonKey, noRetry, noTitle);
 
-        // Tìm dòng chữ phần trăm trên popup New Best vừa hiện và đổi thành số thập phân
-        if (m_fields->m_latestDecimalBest > 0.0f) {
-            std::string newText = fmt::format("{:.1f}%", m_fields->m_latestDecimalBest);
+        // Đổi con số trên bảng thông báo New Best thành dạng thập phân (vd: 12.9%)
+        if (m_fields->m_newBestTenths > 0 && m_fields->m_newBestTenths < 1000) {
+            std::string decText = fmt::format("{:.1f}%", m_fields->m_newBestTenths / 10.0f);
+
             for (auto* child : CCArrayExt<CCNode*>(this->getChildren())) {
-                // Bảng New Best là một CCLayer hoặc CCNode chứa các CCLabelBMFont
-                if (auto* label = typeinfo_cast<CCLabelBMFont*>(child)) {
-                    std::string str = label->getString();
-                    if (str.find('%') != std::string::npos) {
-                        label->setString(newText.c_str());
-                    }
-                }
-                // Quét sâu hơn bên trong node con của popup
                 if (child->getChildrenCount() > 0) {
-                    for (auto* subChild : CCArrayExt<CCNode*>(child->getChildren())) {
-                        if (auto* subLabel = typeinfo_cast<CCLabelBMFont*>(subChild)) {
-                            std::string str = subLabel->getString();
-                            if (str.find('%') != std::string::npos && str != "New Best!") {
-                                subLabel->setString(newText.c_str());
+                    for (auto* sub : CCArrayExt<CCNode*>(child->getChildren())) {
+                        if (auto* lbl = typeinfo_cast<CCLabelBMFont*>(sub)) {
+                            std::string s = lbl->getString();
+                            if (!s.empty() && std::isdigit(s[0]) && s.find('%') != std::string::npos) {
+                                lbl->setString(decText.c_str());
                             }
                         }
                     }
                 }
             }
+            m_fields->m_newBestTenths = 0;
         }
     }
 
@@ -90,50 +116,31 @@ class $modify(DecimalNewBestPlayLayer, PlayLayer) {
         if (m_level && !m_isPracticeMode && !m_isTestMode) {
             std::string key = getLevelSaveKey(m_level);
             if (!key.empty()) {
-                Mod::get()->setSavedValue<float>(key, 100.0f);
+                Mod::get()->setSavedValue<int>(key, 1000);
             }
         }
     }
 };
 
-// 2. Hiển thị số thập phân ở Menu của Level Online (LevelInfoLayer)
+// 2. Menu Level Online
 class $modify(DecimalLevelInfoLayer, LevelInfoLayer) {
     bool init(GJGameLevel* level, bool challenge) {
         if (!LevelInfoLayer::init(level, challenge)) return false;
-        this->updateDecimalLabel();
+        applyDecimalToMenuLabel(this, m_level);
         return true;
     }
 
     void levelDownloadFinished(GJGameLevel* level) {
         LevelInfoLayer::levelDownloadFinished(level);
-        this->updateDecimalLabel();
-    }
-
-    void updateDecimalLabel() {
-        if (!m_level) return;
-        float decBest = getSavedDecimalBest(m_level);
-        if (decBest <= 0.0f || decBest >= 100.0f) return;
-
-        // Geode cung cấp sẵn ID cho node label phần trăm ở LevelInfoLayer
-        if (auto* label = typeinfo_cast<CCLabelBMFont*>(this->getChildByID("normal-mode-label"))) {
-            label->setString(fmt::format("{:.1f}%", decBest).c_str());
-        }
+        applyDecimalToMenuLabel(this, m_level);
     }
 };
 
-// 3. Hiển thị số thập phân ở Menu của Level tự tạo (EditLevelLayer)
+// 3. Menu Level tự tạo
 class $modify(DecimalEditLevelLayer, EditLevelLayer) {
     bool init(GJGameLevel* level) {
         if (!EditLevelLayer::init(level)) return false;
-        
-        if (m_level) {
-            float decBest = getSavedDecimalBest(m_level);
-            if (decBest > 0.0f && decBest < 100.0f) {
-                if (auto* label = typeinfo_cast<CCLabelBMFont*>(this->getChildByID("normal-mode-label"))) {
-                    label->setString(fmt::format("{:.1f}%", decBest).c_str());
-                }
-            }
-        }
+        applyDecimalToMenuLabel(this, m_level);
         return true;
     }
 };
