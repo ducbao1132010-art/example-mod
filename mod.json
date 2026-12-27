@@ -6,11 +6,14 @@
 		"mac": "2.2081",
 		"ios": "2.2081"
 	},
-	"id": "ducbao.decimal-new-best",
+	"id": "decimal-new-best",
 	"name": "Decimal New Best",
 	"version": "v1.0.0",
 	"developer": "ducbao",
-	"description": "Show New Best even for 0.1% progress",
+	"description": "Show New Best even for 00.1% progress",
+	"links": {
+		"source": "https://github.com"
+	},
 	"dependencies": {
 		"geode.node-ids": ">=v1.20.0"
 	}
