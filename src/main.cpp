@@ -6,7 +6,6 @@
 
 using namespace geode::prelude;
 
-// Key lưu trữ theo từng level
 std::string getLevelSaveKey(GJGameLevel* level) {
     if (!level) return "";
     if (level->m_levelID.value() > 0) {
@@ -15,7 +14,6 @@ std::string getLevelSaveKey(GJGameLevel* level) {
     return fmt::format("dec-best-local-{}-{}", level->m_levelName, level->m_levelRev);
 }
 
-// Lấy kỷ lục thập phân (tính theo đơn vị 0.1% dưới dạng số nguyên để không bao giờ sai số)
 int getBestTenths(GJGameLevel* level) {
     if (!level) return 0;
     int vanillaTenths = level->m_normalPercent.value() * 10;
@@ -26,7 +24,7 @@ int getBestTenths(GJGameLevel* level) {
     return std::max(vanillaTenths, savedTenths);
 }
 
-// Cập nhật duy nhất con số nằm bên trong thanh bar ngoài menu
+// Quét tìm đúng label chứa số % của Normal Mode (nằm trên thanh bar xanh)
 void applyDecimalToMenuLabel(CCLayer* layer, GJGameLevel* level) {
     if (!layer || !level) return;
     int bestTenths = getBestTenths(level);
@@ -36,42 +34,47 @@ void applyDecimalToMenuLabel(CCLayer* layer, GJGameLevel* level) {
         ? "100%"
         : fmt::format("{:.1f}%", bestTenths / 10.0f);
 
-    // Khóa chữ phía trên thanh bar luôn là "Normal Mode"
-    if (auto* titleLabel = typeinfo_cast<CCLabelBMFont*>(layer->getChildByIDRecursive("normal-mode-label"))) {
-        titleLabel->setString("Normal Mode");
-    }
+    std::string targetVanillaStr = fmt::format("{}%", level->m_normalPercent.value());
 
-    // Đổi con số bên trong thanh bar thành số thập phân
-    if (auto* progressLabel = typeinfo_cast<CCLabelBMFont*>(layer->getChildByIDRecursive("normal-progress-label"))) {
-        progressLabel->setString(formatted.c_str());
+    // Tìm tất cả CCLabelBMFont trong layer, cái nào đang hiện đúng số "X%" của Normal Mode thì đổi thành "X.Y%"
+    for (auto* child : CCArrayExt<CCNode*>(layer->getChildren())) {
+        if (auto* lbl = typeinfo_cast<CCLabelBMFont*>(child)) {
+            std::string text = lbl->getString();
+            if (text == targetVanillaStr) {
+                lbl->setString(formatted.c_str());
+                break; // Chỉ đổi đúng 1 nhãn đầu tiên (Normal Mode), không đụng vào Practice Mode (0%)
+            }
+        }
     }
 }
 
-// 1. Xử lý trong màn chơi: Tăng đúng 0.1% là hiện New Best
+// 1. Xử lý trong lúc chơi
 class $modify(DecimalPlayLayer, PlayLayer) {
     struct Fields {
         int m_newBestTenths = 0;
     };
 
     void destroyPlayer(PlayerObject* player, GameObject* object) {
-        // Lấy phần trăm thực tế NGAY LÚC CHẾT (trước khi hàm gốc xử lý)
-        float rawPercent = this->getCurrentPercent();
+        // Tính phần trăm thực tế trực tiếp từ vị trí X của nhân vật và chiều dài màn chơi
+        float rawPercent = 0.0f;
+        if (m_player1 && m_levelLength > 0.0f) {
+            rawPercent = (m_player1->getPositionX() / m_levelLength) * 100.0f;
+        } else {
+            rawPercent = this->getCurrentPercent();
+        }
+
         if (rawPercent < 0.0f) rawPercent = 0.0f;
         if (rawPercent > 100.0f) rawPercent = 100.0f;
 
-        // Cắt về 1 chữ số thập phân (cộng 0.0005f để tránh lỗi 12.9 -> 12.8999)
         int currentTenths = static_cast<int>(std::floor(rawPercent * 10.0f + 0.0005f));
-
         int oldVanillaInt = m_level ? m_level->m_normalPercent.value() : 0;
         int oldBestTenths = getBestTenths(m_level);
 
-        // Chạy logic chết mặc định của game
         PlayLayer::destroyPlayer(player, object);
 
-        // Bỏ qua nếu đang chơi Practice hoặc StartPos (TestMode)
         if (!m_level || m_isPracticeMode || m_isTestMode) return;
 
-        // Chỉ cần hơn kỷ lục cũ đúng 1 đơn vị phần mười (= 0.1%) là tính New Best!
+        // Chỉ cần hơn kỷ lục cũ đúng 0.1% (1 đơn vị tenths) là kích hoạt New Best
         if (currentTenths > oldBestTenths) {
             std::string key = getLevelSaveKey(m_level);
             if (!key.empty()) {
@@ -80,8 +83,6 @@ class $modify(DecimalPlayLayer, PlayLayer) {
             m_fields->m_newBestTenths = currentTenths;
 
             int newVanillaInt = m_level->m_normalPercent.value();
-            // Nếu phần nguyên không tăng (ví dụ 12.8% -> 12.9%), game gốc không tự hiện New Best
-            // Ta chủ động gọi bảng New Best của game
             if (newVanillaInt == oldVanillaInt && currentTenths < 1000) {
                 this->showNewBest(true, 0, 0, false, false, false);
             }
@@ -91,7 +92,6 @@ class $modify(DecimalPlayLayer, PlayLayer) {
     void showNewBest(bool newReward, int orbs, int diamonds, bool demonKey, bool noRetry, bool noTitle) {
         PlayLayer::showNewBest(newReward, orbs, diamonds, demonKey, noRetry, noTitle);
 
-        // Đổi con số trên bảng thông báo New Best thành dạng thập phân (vd: 12.9%)
         if (m_fields->m_newBestTenths > 0 && m_fields->m_newBestTenths < 1000) {
             std::string decText = fmt::format("{:.1f}%", m_fields->m_newBestTenths / 10.0f);
 
