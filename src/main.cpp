@@ -4,111 +4,135 @@
 #include <Geode/modify/EditLevelLayer.hpp>
 #include <Geode/modify/LevelCell.hpp>
 #include <Geode/modify/PauseLayer.hpp>
-#include <Geode/modify/LevelSelectLayer.hpp>
 #include <cmath>
 #include <cstdlib>
 
 using namespace geode::prelude;
 
+// Tạo key lưu trữ riêng cho từng level
 std::string getLevelSaveKey(GJGameLevel* level) {
     if (!level) return "";
     if (level->m_levelID.value() > 0) {
-        return fmt::format("dec-best-id-{}", level->m_levelID.value());
+        return fmt::format("dec2-best-id-{}", level->m_levelID.value());
     }
-    return fmt::format("dec-best-local-{}-{}", level->m_levelName, level->m_levelRev);
+    return fmt::format("dec2-best-local-{}-{}", level->m_levelName, level->m_levelRev);
 }
 
-int getBestTenths(GJGameLevel* level) {
+// Lấy kỷ lục theo đơn vị 0.01% (nhân 100 thành số nguyên, vd: 2.87% -> 287)
+int getBestHundredths(GJGameLevel* level) {
     if (!level) return 0;
-    int vanillaTenths = level->m_normalPercent.value() * 10;
+    int vanillaHundredths = level->m_normalPercent.value() * 100;
     std::string key = getLevelSaveKey(level);
-    if (key.empty()) return vanillaTenths;
+    if (key.empty()) return vanillaHundredths;
 
-    int savedTenths = Mod::get()->getSavedValue<int>(key, 0);
-    return std::max(vanillaTenths, savedTenths);
+    int savedHundredths = Mod::get()->getSavedValue<int>(key, 0);
+    return std::max(vanillaHundredths, savedHundredths);
 }
 
-std::string formatTenths(int tenths) {
-    if (tenths >= 1000) return "100%";
-    return fmt::format("{:.1f}%", tenths / 10.0f);
+// Kiểm tra xem level này đã có kỷ lục 2 số thập phân do mod lưu chưa
+bool hasModDecimalRecord(GJGameLevel* level) {
+    if (!level) return false;
+    std::string key = getLevelSaveKey(level);
+    if (key.empty()) return false;
+    int savedHundredths = Mod::get()->getSavedValue<int>(key, 0);
+    int vanillaHundredths = level->m_normalPercent.value() * 100;
+    return savedHundredths > 0 && savedHundredths >= vanillaHundredths;
 }
 
-// 1. Xử lý trong màn chơi: Thanh tiến trình + Bắt chuẩn 100% số lúc chết + Popup New Best
-class $modify(DecimalPlayLayer, PlayLayer) {
+std::string formatHundredths(int hundredths) {
+    if (hundredths >= 10000) return "100%";
+    return fmt::format("{:.2f}%", hundredths / 100.0f);
+}
+
+// Hàm đệ quy tìm đúng label phần trăm bên trong popup New Best (bất kể lồng bao nhiêu lớp node)
+void updateNewBestPopupLabels(CCNode* node, const std::string& decText) {
+    if (!node) return;
+    for (auto* child : CCArrayExt<CCNode*>(node->getChildren())) {
+        if (auto* lbl = typeinfo_cast<CCLabelBMFont*>(child)) {
+            std::string s = lbl->getString();
+            if (!s.empty() && std::isdigit(static_cast<unsigned char>(s[0])) && s.find('%') != std::string::npos) {
+                lbl->setString(decText.c_str());
+            }
+        }
+        if (child->getChildrenCount() > 0) {
+            updateNewBestPopupLabels(child, decText);
+        }
+    }
+}
+
+// 1. Xử lý trong màn chơi: Thanh tiến trình 2 số thập phân + New Best từng 0.01%
+class $modify(Decimal2PlayLayer, PlayLayer) {
     struct Fields {
-        int m_liveTenths = 0;
-        int m_newBestTenths = 0;
+        int m_liveHundredths = 0;
+        int m_newBestHundredths = 0;
         bool m_isDead = false;
     };
 
     void resetLevel() {
         PlayLayer::resetLevel();
-        m_fields->m_liveTenths = 0;
-        m_fields->m_newBestTenths = 0;
+        m_fields->m_liveHundredths = 0;
+        m_fields->m_newBestHundredths = 0;
         m_fields->m_isDead = false;
     }
 
     void updateProgressbar() {
         PlayLayer::updateProgressbar();
-
-        // Nếu đã chết thì giữ nguyên con số lúc chết, không cập nhật nữa
         if (m_fields->m_isDead) return;
 
-        // Lấy phần trăm chuẩn của GD 2.2 (hàm getCurrentPercent() trong GD 2.2 tính theo thời gian chuẩn của thanh bar)
         float raw = this->getCurrentPercent();
         if (raw < 0.0f) raw = 0.0f;
         if (raw > 100.0f) raw = 100.0f;
 
-        int tenths = static_cast<int>(std::floor(raw * 10.0f + 0.0005f));
-        m_fields->m_liveTenths = tenths;
+        int hundredths = static_cast<int>(std::floor(raw * 100.0f + 0.0005f));
+        m_fields->m_liveHundredths = hundredths;
 
-        // Ép thanh phần trăm trên cùng luôn hiển thị 1 chữ số thập phân khớp với m_liveTenths
         if (m_percentageLabel) {
-            m_percentageLabel->setString(formatTenths(tenths).c_str());
+            m_percentageLabel->setString(formatHundredths(hundredths).c_str());
         }
     }
 
     void destroyPlayer(PlayerObject* player, GameObject* object) {
-        // Bỏ qua vật thể chống hack (anticheat spike) ở đầu/cuối màn chơi
         if (object == m_anticheatSpike) {
             PlayLayer::destroyPlayer(player, object);
             return;
         }
 
-        // Chốt cứng con số ngay trước khi chết (chỉ chốt 1 lần nếu chết)
         if (!m_fields->m_isDead) {
-            // Ưu tiên đọc trực tiếp từ chữ đang hiển thị trên thanh bar để đảm bảo bạn thấy bao nhiêu thì ghi bấy nhiêu!
             if (m_percentageLabel) {
                 std::string barText = m_percentageLabel->getString();
                 if (!barText.empty()) {
                     float parsed = std::strtof(barText.c_str(), nullptr);
-                    int parsedTenths = static_cast<int>(std::round(parsed * 10.0f));
-                    if (parsedTenths > 0 && parsedTenths <= 1000) {
-                        m_fields->m_liveTenths = parsedTenths;
+                    int parsedHundredths = static_cast<int>(std::round(parsed * 100.0f));
+                    if (parsedHundredths > 0 && parsedHundredths <= 10000) {
+                        m_fields->m_liveHundredths = parsedHundredths;
                     }
                 }
             }
             m_fields->m_isDead = true;
         }
 
-        int currentTenths = m_fields->m_liveTenths;
+        int currentHundredths = m_fields->m_liveHundredths;
         int oldVanillaInt = m_level ? m_level->m_normalPercent.value() : 0;
-        int oldBestTenths = getBestTenths(m_level);
+        int oldBestHundredths = getBestHundredths(m_level);
+
+        // Lưu kỷ lục và gán biến TRƯỚC khi gọi PlayLayer::destroyPlayer
+        // để nếu game tự bật showNewBest() thì đã có sẵn số thập phân
+        bool isNewDecimalRecord = false;
+        if (m_level && !m_isPracticeMode && !m_isTestMode && currentHundredths > oldBestHundredths) {
+            isNewDecimalRecord = true;
+            std::string key = getLevelSaveKey(m_level);
+            if (!key.empty()) {
+                Mod::get()->setSavedValue<int>(key, currentHundredths);
+            }
+            m_fields->m_newBestHundredths = currentHundredths;
+        }
 
         PlayLayer::destroyPlayer(player, object);
 
-        if (!m_level || m_isPracticeMode || m_isTestMode) return;
-
-        // Chỉ cần tăng đúng 0.1% (1 đơn vị tenths) là lưu và hiện New Best
-        if (currentTenths > oldBestTenths) {
-            std::string key = getLevelSaveKey(m_level);
-            if (!key.empty()) {
-                Mod::get()->setSavedValue<int>(key, currentTenths);
-            }
-            m_fields->m_newBestTenths = currentTenths;
-
+        // Nếu phần nguyên không đổi (vd: 12.86% -> 12.87%), tự bật popup New Best
+        if (isNewDecimalRecord) {
             int newVanillaInt = m_level->m_normalPercent.value();
-            if (newVanillaInt == oldVanillaInt && currentTenths < 1000) {
+            if (newVanillaInt == oldVanillaInt && currentHundredths < 10000) {
                 this->showNewBest(true, 0, 0, false, false, false);
             }
         }
@@ -117,22 +141,14 @@ class $modify(DecimalPlayLayer, PlayLayer) {
     void showNewBest(bool newReward, int orbs, int diamonds, bool demonKey, bool noRetry, bool noTitle) {
         PlayLayer::showNewBest(newReward, orbs, diamonds, demonKey, noRetry, noTitle);
 
-        if (m_fields->m_newBestTenths > 0 && m_fields->m_newBestTenths < 1000) {
-            std::string decText = formatTenths(m_fields->m_newBestTenths);
+        int targetHundredths = (m_fields->m_newBestHundredths > 0)
+            ? m_fields->m_newBestHundredths
+            : m_fields->m_liveHundredths;
 
-            for (auto* child : CCArrayExt<CCNode*>(this->getChildren())) {
-                if (child->getChildrenCount() > 0) {
-                    for (auto* sub : CCArrayExt<CCNode*>(child->getChildren())) {
-                        if (auto* lbl = typeinfo_cast<CCLabelBMFont*>(sub)) {
-                            std::string s = lbl->getString();
-                            if (!s.empty() && std::isdigit(s[0]) && s.find('%') != std::string::npos) {
-                                lbl->setString(decText.c_str());
-                            }
-                        }
-                    }
-                }
-            }
-            m_fields->m_newBestTenths = 0;
+        if (targetHundredths > 0 && targetHundredths < 10000) {
+            std::string decText = formatHundredths(targetHundredths);
+            updateNewBestPopupLabels(this, decText);
+            m_fields->m_newBestHundredths = 0;
         }
     }
 
@@ -141,19 +157,21 @@ class $modify(DecimalPlayLayer, PlayLayer) {
         if (m_level && !m_isPracticeMode && !m_isTestMode) {
             std::string key = getLevelSaveKey(m_level);
             if (!key.empty()) {
-                Mod::get()->setSavedValue<int>(key, 1000);
+                Mod::get()->setSavedValue<int>(key, 10000);
             }
         }
     }
 };
 
-// Hàm quét đệ quy đổi các nhãn "X%" khớp với kỷ lục gốc thành "X.Y%"
+// Hàm cập nhật số thập phân ngoài menu (giữ nguyên số nguyên với kỷ lục cũ chưa chơi lại)
 void replacePercentLabels(CCNode* root, GJGameLevel* level) {
     if (!root || !level) return;
-    int bestTenths = getBestTenths(level);
-    if (bestTenths <= 0) return;
+    if (!hasModDecimalRecord(level)) return;
 
-    std::string formatted = formatTenths(bestTenths);
+    int bestHundredths = getBestHundredths(level);
+    if (bestHundredths <= 0) return;
+
+    std::string formatted = formatHundredths(bestHundredths);
     std::string targetVanillaStr = fmt::format("{}%", level->m_normalPercent.value());
 
     for (auto* child : CCArrayExt<CCNode*>(root->getChildren())) {
@@ -170,7 +188,7 @@ void replacePercentLabels(CCNode* root, GJGameLevel* level) {
 }
 
 // 2. Menu Level Online
-class $modify(DecimalLevelInfoLayer, LevelInfoLayer) {
+class $modify(Decimal2LevelInfoLayer, LevelInfoLayer) {
     bool init(GJGameLevel* level, bool challenge) {
         if (!LevelInfoLayer::init(level, challenge)) return false;
         replacePercentLabels(this, m_level);
@@ -183,7 +201,7 @@ class $modify(DecimalLevelInfoLayer, LevelInfoLayer) {
 };
 
 // 3. Menu Level tự tạo
-class $modify(DecimalEditLevelLayer, EditLevelLayer) {
+class $modify(Decimal2EditLevelLayer, EditLevelLayer) {
     bool init(GJGameLevel* level) {
         if (!EditLevelLayer::init(level)) return false;
         replacePercentLabels(this, m_level);
@@ -191,16 +209,16 @@ class $modify(DecimalEditLevelLayer, EditLevelLayer) {
     }
 };
 
-// 4. Danh sách tìm kiếm Level (LevelCell)
-class $modify(DecimalLevelCell, LevelCell) {
+// 4. Danh sách tìm kiếm Level
+class $modify(Decimal2LevelCell, LevelCell) {
     void loadCustomLevelCell() {
         LevelCell::loadCustomLevelCell();
         replacePercentLabels(m_mainLayer, m_level);
     }
 };
 
-// 5. Màn hình Pause trong lúc chơi
-class $modify(DecimalPauseLayer, PauseLayer) {
+// 5. Màn hình Pause
+class $modify(Decimal2PauseLayer, PauseLayer) {
     void customSetup() {
         PauseLayer::customSetup();
         if (auto* pl = PlayLayer::get()) {
