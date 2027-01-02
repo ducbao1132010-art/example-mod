@@ -18,14 +18,15 @@ std::string getLevelSaveKey(GJGameLevel* level) {
 }
 
 // Lấy kỷ lục theo đơn vị 0.01% (nhân 100 thành số nguyên, vd: 3.04% -> 304)
-    // Công thức lấy phần trăm chuẩn xác của GD 2.2 (tự động khớp cả thời gian lẫn quãng đường)
-    int getAccurateHundredths() {
-        float percent = this->getCurrentPercent();
-        if (percent < 0.0f) percent = 0.0f;
-        if (percent > 100.0f) percent = 100.0f;
-        return static_cast<int>(std::floor(percent * 100.0f + 0.0005f));
-    }
+int getBestHundredths(GJGameLevel* level) {
+    if (!level) return 0;
+    int vanillaHundredths = level->m_normalPercent.value() * 100;
+    std::string key = getLevelSaveKey(level);
+    if (key.empty()) return vanillaHundredths;
 
+    int savedHundredths = Mod::get()->getSavedValue<int>(key, 0);
+    return std::max(vanillaHundredths, savedHundredths);
+}
 
 // Kiểm tra xem level này đã có kỷ lục 2 số thập phân do mod lưu chưa
 bool hasModDecimalRecord(GJGameLevel* level) {
@@ -66,21 +67,9 @@ class $modify(Decimal2PlayLayer, PlayLayer) {
         bool m_isDead = false;
     };
 
-    // Công thức tính phần trăm chuẩn xác của GD 2.2 (giống hệt Accurate Percentage của MegaHack/Eclipse)
+    // Công thức lấy phần trăm chuẩn xác của GD 2.2 (tự động khớp cả thời gian lẫn quãng đường)
     int getAccurateHundredths() {
-        float percent = 0.0f;
-        if (m_level && m_level->m_timestamp > 0) {
-            // GD 2.2 chạy logic ở 240 ticks/giây -> m_timestamp / 240.0 là tổng thời gian chuẩn của màn chơi
-            float totalTime = static_cast<float>(m_level->m_timestamp) / 240.0f;
-            if (totalTime > 0.0f) {
-                percent = (static_cast<float>(m_gameState.m_levelTime) / totalTime) * 100.0f;
-            }
-        } else if (m_player1 && m_levelLength > 0.0f) {
-            percent = (m_player1->getPositionX() / m_levelLength) * 100.0f;
-        } else {
-            percent = this->getCurrentPercent();
-        }
-
+        float percent = this->getCurrentPercent();
         if (percent < 0.0f) percent = 0.0f;
         if (percent > 100.0f) percent = 100.0f;
         return static_cast<int>(std::floor(percent * 100.0f + 0.0005f));
