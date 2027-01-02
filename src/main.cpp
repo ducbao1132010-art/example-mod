@@ -18,15 +18,14 @@ std::string getLevelSaveKey(GJGameLevel* level) {
 }
 
 // Lấy kỷ lục theo đơn vị 0.01% (nhân 100 thành số nguyên, vd: 3.04% -> 304)
-int getBestHundredths(GJGameLevel* level) {
-    if (!level) return 0;
-    int vanillaHundredths = level->m_normalPercent.value() * 100;
-    std::string key = getLevelSaveKey(level);
-    if (key.empty()) return vanillaHundredths;
+    // Công thức lấy phần trăm chuẩn xác của GD 2.2 (tự động khớp cả thời gian lẫn quãng đường)
+    int getAccurateHundredths() {
+        float percent = this->getCurrentPercent();
+        if (percent < 0.0f) percent = 0.0f;
+        if (percent > 100.0f) percent = 100.0f;
+        return static_cast<int>(std::floor(percent * 100.0f + 0.0005f));
+    }
 
-    int savedHundredths = Mod::get()->getSavedValue<int>(key, 0);
-    return std::max(vanillaHundredths, savedHundredths);
-}
 
 // Kiểm tra xem level này đã có kỷ lục 2 số thập phân do mod lưu chưa
 bool hasModDecimalRecord(GJGameLevel* level) {
